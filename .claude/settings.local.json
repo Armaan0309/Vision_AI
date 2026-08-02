@@ -1,0 +1,8 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(venv/Scripts/python.exe -m py_compile main.py)",
+      "Bash(venv/Scripts/python.exe -c ' *)"
+    ]
+  }
+}
