@@ -32,7 +32,7 @@ VIEWPORT_WIDTH = 1280
 VIEWPORT_HEIGHT = 800
 DEVICE_SCALE_FACTOR = 1
 
-MODEL_NAME = "claude-sonnet-4-6"
+MODEL_NAME = "claude-sonnet-5"   # high-res vision: full-screen screenshot is not downscaled
 MAX_ACTIONS = 60                 # total action budget across the whole run
 HISTORY_WINDOW = 12              # bound token cost: only send the last N history entries
 VISION_MAX_TOKENS = 8000         # generous headroom so thinking + JSON never truncate
@@ -239,7 +239,6 @@ def get_next_action(screenshot_bytes, objective, history, credentials):
             model=MODEL_NAME,
             max_tokens=VISION_MAX_TOKENS,
             thinking={"type": "adaptive"},
-            output_config={"effort": "medium"},  # keep reasoning, but deliberate less -> faster replies
             system=SYSTEM_PROMPT,
             messages=[{"role": "user", "content": content}],
         )

@@ -1,0 +1,52 @@
+name: Vision AI Test Execution
+
+# Runs the live vision-driven test cases (main.py) in CI.
+# NOTE: each run calls the Anthropic API (paid) and drives a live website,
+# so it is triggered on push/PR to main and on-demand. Switch to `schedule`
+# if you'd rather run nightly and control cost.
+on:
+  push:
+    branches: [ "main" ]
+  pull_request:
+    branches: [ "main" ]
+  workflow_dispatch:        # lets you run it manually from the Actions tab
+
+permissions:
+  contents: read
+
+jobs:
+  run-vision-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Install Playwright Chromium + system deps
+        run: |
+          python -m playwright install --with-deps chromium
+          sudo apt-get update && sudo apt-get install -y xvfb
+
+      - name: Run vision test cases (headed browser under Xvfb)
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        run: |
+          xvfb-run -a --server-args="-screen 0 1920x1080x24" python main.py
+
+      - name: Upload execution & bug reports
+        if: always()          # upload reports even if a test case fails
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-reports
+          path: test_reports/
+          if-no-files-found: warn
+          retention-days: 30
