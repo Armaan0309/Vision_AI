@@ -315,6 +315,22 @@ def generate_formal_bug_report(url, step_num, step_map, ai_response, screenshot_
     print(f"\n🚨 [DEFECT LOGGED] Bug report saved: {bug_report_path}")
 
 
+def reopen_search_dropdown(page, xy):
+    """Re-focus the search box and nudge its text so the autocomplete dropdown
+    re-appears. Snapdeal's dropdown auto-collapses during the multi-second vision
+    call, so we refresh it right before the screenshot AND right before the click,
+    keeping the first suggestion on screen long enough to actually click it."""
+    try:
+        x, y = xy
+        page.mouse.click(x, y)              # focus the search input
+        page.keyboard.press("End")
+        page.keyboard.type(" ")
+        page.keyboard.press("Backspace")    # net text unchanged -> same suggestions re-render
+        time.sleep(0.5)                      # let the dropdown paint
+    except Exception:
+        pass
+
+
 def run_vision_automation(url, objective, step_map, credentials, run_folder):
     history = []
     run_status = "ERROR"   # PASS | FAIL | TIMEOUT | ERROR -> drives the process exit code
@@ -376,6 +392,10 @@ def run_vision_automation(url, objective, step_map, credentials, run_folder):
         search_probes = 0
         last_thought = ""
 
+        # --- search-dropdown keep-alive ---
+        search_box_xy = None   # pixel coords of the search input we last typed into
+        just_typed = False     # True right after a "type" -> re-open the dropdown for the next click
+
         def fail_out(step_num, step_desc_text, resp):
             """Write failure evidence + corporate bug report, then stop."""
             shot = page.screenshot(type="png")
@@ -394,6 +414,10 @@ def run_vision_automation(url, objective, step_map, credentials, run_folder):
             except Exception:
                 pass
             wait_for_stable(page)
+
+            # Keep the search suggestions visible in the screenshot (they collapse on their own).
+            if just_typed and search_box_xy:
+                reopen_search_dropdown(page, search_box_xy)
 
             sig_before = get_page_signature(page)
 
@@ -471,6 +495,10 @@ def run_vision_automation(url, objective, step_map, credentials, run_folder):
 
             # ---------------- interactive actions ----------------
             if action == "click":
+                # If we just typed a search term, the dropdown has collapsed during the
+                # vision call - re-open it so the click lands on the live suggestion.
+                if just_typed and search_box_xy:
+                    reopen_search_dropdown(page, search_box_xy)
                 print(f"🖱️ Click ({target_x}, {target_y})")
                 page.mouse.move(target_x, target_y)
                 page.mouse.down(); time.sleep(0.08); page.mouse.up()
@@ -487,6 +515,8 @@ def run_vision_automation(url, objective, step_map, credentials, run_folder):
                 time.sleep(0.2)
                 page.keyboard.type(text_to_type, delay=45)  # real keystrokes -> suggestions/validation fire
                 time.sleep(0.6)
+                search_box_xy = (target_x, target_y)   # remember the search input
+                just_typed = True                      # -> re-open its dropdown for the next click
 
             elif action == "keypress":
                 key = ai_response.get("key", "Enter")
@@ -513,6 +543,16 @@ def run_vision_automation(url, objective, step_map, credentials, run_folder):
             time.sleep(0.3)
             sig_after = get_page_signature(page)
             changed = signature_changed(sig_before, sig_after)
+
+            # search-dropdown keep-alive: stay armed only while typing / retrying a
+            # suggestion click; clear once we navigate away or do anything else.
+            if action == "type":
+                pass                              # just_typed stays True (set in the handler)
+            elif action == "click":
+                if changed:
+                    just_typed = False            # a suggestion/product was selected -> done
+            else:
+                just_typed = False                # keypress/scroll/wait -> leave search mode
 
             if changed:
                 # progress made -> clear all stall counters
@@ -649,6 +689,60 @@ def parse_steps_from_qa_excel(file_name):
     return "\n".join(parsed_prompt_list), step_map
 
 
+def parse_test_cases_from_qa_excel(file_name):
+    """Split the workbook into SEPARATE test cases, grouped by 'Test Case ID'.
+
+    Each row with a non-empty 'Test Case ID' starts a new test case; the numbered
+    step rows beneath it (Step No. 1..N) belong to that case. Returns a list of
+    dicts: {"id", "name", "objective" (prompt text), "step_map"}."""
+    wb = openpyxl.load_workbook(file_name, data_only=True)
+    ws = wb.active
+    headers = [cell.value for cell in ws[1]]
+    try:
+        tc_id_idx = headers.index("Test Case ID")
+        step_no_idx = headers.index("Step No.")
+        step_desc_idx = headers.index("Step Description")
+    except ValueError:
+        raise ValueError(
+            "Critical Error: need columns 'Test Case ID', 'Step No.' and 'Step Description' in row 1."
+        )
+    name_idx = headers.index("Test Name") if "Test Name" in headers else None
+
+    test_cases, current = [], None
+    for row in ws.iter_rows(min_row=2, values_only=True):
+        tc_id = str(row[tc_id_idx]).strip() if row[tc_id_idx] is not None else ""
+        step_no = str(row[step_no_idx]).strip() if row[step_no_idx] is not None else ""
+        step_desc = str(row[step_desc_idx]).strip() if row[step_desc_idx] is not None else ""
+
+        if tc_id:  # a new Test Case ID begins a new test case
+            name = ""
+            if name_idx is not None and row[name_idx] is not None:
+                name = str(row[name_idx]).strip()
+            current = {"id": tc_id, "name": name, "prompt_lines": [], "step_map": {}}
+            test_cases.append(current)
+
+        if current is None:
+            continue
+
+        if step_desc and step_no and step_no not in ("0", "0.0"):
+            if step_no.endswith(".0"):
+                step_no = step_no[:-2]
+            current["prompt_lines"].append(f"Step {step_no}: {step_desc}")
+            current["step_map"][step_no] = step_desc
+
+    # keep only test cases that actually have steps
+    return [
+        {
+            "id": tc["id"],
+            "name": tc["name"],
+            "objective": "\n".join(tc["prompt_lines"]),
+            "step_map": tc["step_map"],
+        }
+        for tc in test_cases
+        if tc["step_map"]
+    ]
+
+
 # --- WORKSPACE EXECUTION ---
 if __name__ == "__main__":
     target_url = "https://www.snapdeal.com/"
@@ -657,21 +751,50 @@ if __name__ == "__main__":
     secrets_file_path = os.path.join(input_folder, "credentials.xlsx")
 
     timestamp_str = datetime.now().strftime("%Y%m%d_%H%M%S")
-    run_directory_path = os.path.join("test_reports", f"run_{timestamp_str}")
-    os.makedirs(run_directory_path, exist_ok=True)
+    run_root = os.path.join("test_reports", f"run_{timestamp_str}")
+    os.makedirs(run_root, exist_ok=True)
 
     print("📊 Loading test metrics...")
     try:
-        loaded_steps, step_map = parse_steps_from_qa_excel(excel_file_path)
+        test_cases = parse_test_cases_from_qa_excel(excel_file_path)
         credentials_map = parse_secrets_excel(secrets_file_path)
-        print(f"📂 Execution Workspace initialized: '{run_directory_path}'")
-        status = run_vision_automation(target_url, loaded_steps, step_map, credentials_map, run_directory_path)
-        print(f"\n🏁 Complete! Reports saved inside: {run_directory_path}")
-        print(f"🧾 Final run status: {status}")
-
-        # CI/CD gating: a non-zero exit makes the GitHub Actions job go red.
-        exit_codes = {"PASS": 0, "FAIL": 1, "TIMEOUT": 1, "ERROR": 2}
-        sys.exit(exit_codes.get(status, 2))
     except FileNotFoundError as e:
         print(f"❌ Initialization Error: verify both files exist inside '{input_folder}'. Details: {e}")
         sys.exit(2)
+
+    if not test_cases:
+        print("❌ No test cases found in the Excel sheet.")
+        sys.exit(2)
+
+    print(f"📂 Execution Workspace: '{run_root}'  ({len(test_cases)} test case(s))")
+
+    # Run every test case independently (fresh browser + own report folder).
+    results = {}
+    for tc in test_cases:
+        tc_folder = os.path.join(run_root, tc["id"])
+        os.makedirs(tc_folder, exist_ok=True)
+        print("\n" + "=" * 70)
+        print(f"▶️  Running {tc['id']}: {tc['name']}")
+        print("=" * 70)
+        status = run_vision_automation(
+            target_url, tc["objective"], tc["step_map"], credentials_map, tc_folder
+        )
+        results[tc["id"]] = status
+        print(f"🧾 {tc['id']} -> {status}")
+
+    # --- suite summary ---
+    print("\n" + "=" * 70)
+    print("📋 TEST SUITE SUMMARY")
+    print("=" * 70)
+    for tc_id, status in results.items():
+        print(f"  {'✅' if status == 'PASS' else '❌'} {tc_id}: {status}")
+    print(f"\n🏁 Reports saved inside: {run_root}")
+
+    # CI/CD gating: green only if EVERY test case passed; red if any failed.
+    statuses = set(results.values())
+    if statuses == {"PASS"}:
+        sys.exit(0)
+    elif "ERROR" in statuses:
+        sys.exit(2)   # infrastructure / API problem
+    else:
+        sys.exit(1)   # at least one FAIL / TIMEOUT
