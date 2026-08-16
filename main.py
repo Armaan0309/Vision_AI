@@ -1,4 +1,5 @@
 import os
+import sys
 import re
 import json
 import time
@@ -316,6 +317,7 @@ def generate_formal_bug_report(url, step_num, step_map, ai_response, screenshot_
 
 def run_vision_automation(url, objective, step_map, credentials, run_folder):
     history = []
+    run_status = "ERROR"   # PASS | FAIL | TIMEOUT | ERROR -> drives the process exit code
     report_file_path = os.path.join(run_folder, "execution_report.docx")
 
     doc = Document()
@@ -411,6 +413,7 @@ def run_vision_automation(url, objective, step_map, credentials, run_folder):
                 doc.add_paragraph().add_run("Final Run Status: ").bold = True
                 doc.paragraphs[-1].add_run("ERROR (Vision API / JSON parse failure)")
                 doc.save(report_file_path)
+                run_status = "ERROR"
                 break
 
             print(f"🤖 Thought: {ai_response.get('thought')}")
@@ -444,6 +447,7 @@ def run_vision_automation(url, objective, step_map, credentials, run_folder):
                 doc.add_paragraph().add_run("Final Run Status: ").bold = True
                 doc.paragraphs[-1].add_run("PASS")
                 doc.save(report_file_path)
+                run_status = "PASS"
                 break
 
             # SEARCH GUARD: too many fruitless scroll/wait probes -> element absent.
@@ -588,7 +592,10 @@ def run_vision_automation(url, objective, step_map, credentials, run_folder):
             action_count += 1
             time.sleep(0.5)
 
-        if not is_failed and action_count >= MAX_ACTIONS:
+        if is_failed:
+            run_status = "FAIL"
+        elif action_count >= MAX_ACTIONS:
+            run_status = "TIMEOUT"
             print("\n❌ Exhausted maximum actions without completion.")
             doc.add_heading("🏁 Execution Complete", level=1)
             doc.add_paragraph().add_run("Final Run Status: ").bold = True
@@ -596,6 +603,8 @@ def run_vision_automation(url, objective, step_map, credentials, run_folder):
             doc.save(report_file_path)
 
         browser.close()
+
+    return run_status
 
 
 def parse_secrets_excel(file_path):
@@ -656,7 +665,13 @@ if __name__ == "__main__":
         loaded_steps, step_map = parse_steps_from_qa_excel(excel_file_path)
         credentials_map = parse_secrets_excel(secrets_file_path)
         print(f"📂 Execution Workspace initialized: '{run_directory_path}'")
-        run_vision_automation(target_url, loaded_steps, step_map, credentials_map, run_directory_path)
+        status = run_vision_automation(target_url, loaded_steps, step_map, credentials_map, run_directory_path)
         print(f"\n🏁 Complete! Reports saved inside: {run_directory_path}")
+        print(f"🧾 Final run status: {status}")
+
+        # CI/CD gating: a non-zero exit makes the GitHub Actions job go red.
+        exit_codes = {"PASS": 0, "FAIL": 1, "TIMEOUT": 1, "ERROR": 2}
+        sys.exit(exit_codes.get(status, 2))
     except FileNotFoundError as e:
         print(f"❌ Initialization Error: verify both files exist inside '{input_folder}'. Details: {e}")
+        sys.exit(2)
