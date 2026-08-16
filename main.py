@@ -52,7 +52,7 @@ You are an advanced Vision AI Automation Agent. You look at a screenshot of a we
 application and determine the next single action to fulfil the user's step-by-step
 objective.
 
-The screenshot shows the full browser viewport (a maximized window). You interact
+The screenshot is exactly {VIEWPORT_WIDTH}x{VIEWPORT_HEIGHT} CSS pixels. You interact
 using a normalized coordinate system from 0 to 1000:
 - Top-Left corner is (0, 0)
 - Bottom-Right corner is (1000, 1000)
@@ -521,6 +521,11 @@ def run_vision_automation(url, objective, step_map, credentials, run_folder):
             elif action == "keypress":
                 key = ai_response.get("key", "Enter")
                 print(f"⌨️ Key: {key}")
+                # Submitting a search? Re-focus the search box first - a prior dropdown
+                # click usually blurs it, so a bare Enter fires at <body> and does nothing.
+                if key == "Enter" and just_typed and search_box_xy:
+                    page.mouse.click(*search_box_xy)
+                    time.sleep(0.2)
                 page.keyboard.press(key)
                 wait_for_stable(page)
                 time.sleep(0.8)
@@ -549,8 +554,10 @@ def run_vision_automation(url, objective, step_map, credentials, run_folder):
             if action == "type":
                 pass                              # just_typed stays True (set in the handler)
             elif action == "click":
-                if changed:
-                    just_typed = False            # a suggestion/product was selected -> done
+                # Only leave search mode on real navigation (URL change). A failed dropdown
+                # click must stay armed so the follow-up Enter re-focuses + submits.
+                if sig_before and sig_after and sig_before.get("url") != sig_after.get("url"):
+                    just_typed = False
             else:
                 just_typed = False                # keypress/scroll/wait -> leave search mode
 
